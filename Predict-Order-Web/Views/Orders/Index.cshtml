@@ -1,0 +1,213 @@
+@model OrderIndexViewModel
+@{
+    ViewData["Title"] = "Order Simulator";
+    var delayPct = Model.CompletedCount > 0
+        ? Math.Round(100.0 * Model.DelayedCount / Model.CompletedCount, 1)
+        : 0.0;
+    var todayStr = DateOnly.FromDateTime(DateTime.Today).ToString("yyyy-MM-dd");
+}
+
+<div class="d-flex justify-content-between align-items-center mb-3">
+    <h1 class="h3 mb-0">Order Simulator</h1>
+    <span class="text-muted small">Data for AI Order Delay Prediction</span>
+</div>
+
+@if (TempData["Success"] is string ok)
+{
+    <div class="alert alert-success alert-dismissible fade show py-2" role="alert">
+        @ok
+        <button type="button" class="btn-close btn-sm" data-bs-dismiss="alert" aria-label="Close"></button>
+    </div>
+}
+@if (TempData["Error"] is string err)
+{
+    <div class="alert alert-danger alert-dismissible fade show py-2" role="alert">
+        @err
+        <button type="button" class="btn-close btn-sm" data-bs-dismiss="alert" aria-label="Close"></button>
+    </div>
+}
+
+<div class="row g-3 mb-4">
+    <div class="col-6 col-md-3">
+        <div class="card shadow-sm h-100">
+            <div class="card-body py-3">
+                <div class="text-muted small">Total Orders</div>
+                <div class="fs-4 fw-semibold">@Model.TotalCount</div>
+            </div>
+        </div>
+    </div>
+    <div class="col-6 col-md-3">
+        <div class="card shadow-sm h-100">
+            <div class="card-body py-3">
+                <div class="text-muted small">In Progress</div>
+                <div class="fs-4 fw-semibold text-primary">@Model.InProgressCount</div>
+            </div>
+        </div>
+    </div>
+    <div class="col-6 col-md-3">
+        <div class="card shadow-sm h-100">
+            <div class="card-body py-3">
+                <div class="text-muted small">Completed</div>
+                <div class="fs-4 fw-semibold text-success">@Model.CompletedCount</div>
+            </div>
+        </div>
+    </div>
+    <div class="col-6 col-md-3">
+        <div class="card shadow-sm h-100">
+            <div class="card-body py-3">
+                <div class="text-muted small">Delayed (of completed)</div>
+                <div class="fs-4 fw-semibold text-danger">@Model.DelayedCount <span class="fs-6 fw-normal text-muted">(@delayPct%)</span></div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<div class="card shadow-sm mb-4">
+    <div class="card-header fw-semibold">Create Simulated Order</div>
+    <div class="card-body">
+        <form asp-action="Create" method="post" novalidate>
+            <div asp-validation-summary="ModelOnly" class="text-danger small mb-2"></div>
+            <div class="row g-3 align-items-end">
+                <div class="col-md-4 col-lg-2">
+                    <label asp-for="NewOrder.Stage1HandoverDate" class="form-label small mb-1"></label>
+                    <input asp-for="NewOrder.Stage1HandoverDate" type="date" class="form-control form-control-sm" />
+                    <span asp-validation-for="NewOrder.Stage1HandoverDate" class="text-danger small"></span>
+                </div>
+                <div class="col-md-4 col-lg-2">
+                    <label asp-for="NewOrder.Stage2HandoverDate" class="form-label small mb-1"></label>
+                    <input asp-for="NewOrder.Stage2HandoverDate" type="date" class="form-control form-control-sm" />
+                    <span asp-validation-for="NewOrder.Stage2HandoverDate" class="text-danger small"></span>
+                </div>
+                <div class="col-md-4 col-lg-2">
+                    <label asp-for="NewOrder.ExpectedCompletionDate" class="form-label small mb-1"></label>
+                    <input asp-for="NewOrder.ExpectedCompletionDate" type="date" class="form-control form-control-sm" />
+                    <span asp-validation-for="NewOrder.ExpectedCompletionDate" class="text-danger small"></span>
+                </div>
+                <div class="col-md-4 col-lg-2">
+                    <label asp-for="NewOrder.Status" class="form-label small mb-1"></label>
+                    <select asp-for="NewOrder.Status" asp-items="Html.GetEnumSelectList<OrderStatus>()" class="form-select form-select-sm" id="orderStatusSelect"></select>
+                    <span asp-validation-for="NewOrder.Status" class="text-danger small"></span>
+                </div>
+                <div class="col-md-4 col-lg-2">
+                    <label asp-for="NewOrder.ActualCompletionDate" class="form-label small mb-1"></label>
+                    <input asp-for="NewOrder.ActualCompletionDate" type="date" class="form-control form-control-sm" id="actualDateInput" />
+                    <span asp-validation-for="NewOrder.ActualCompletionDate" class="text-danger small"></span>
+                </div>
+                <div class="col-md-4 col-lg-2">
+                    <button type="submit" class="btn btn-primary btn-sm w-100">Create Order</button>
+                </div>
+            </div>
+        </form>
+    </div>
+</div>
+
+<div class="card shadow-sm">
+    <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
+        <span class="fw-semibold">Orders (@Model.Orders.Count)</span>
+        <div class="btn-group btn-group-sm" role="group" aria-label="Filter by status">
+            <a asp-action="Index" class="btn @(Model.FilterStatus is null ? "btn-dark" : "btn-outline-secondary")">All</a>
+            <a asp-action="Index" asp-route-status="@OrderStatus.InProgress" class="btn @(Model.FilterStatus == OrderStatus.InProgress ? "btn-dark" : "btn-outline-secondary")">In Progress</a>
+            <a asp-action="Index" asp-route-status="@OrderStatus.Completed" class="btn @(Model.FilterStatus == OrderStatus.Completed ? "btn-dark" : "btn-outline-secondary")">Completed</a>
+        </div>
+    </div>
+    <div class="table-responsive">
+        <table class="table table-sm table-hover align-middle mb-0">
+            <thead class="table-light">
+                <tr>
+                    <th>#ID</th>
+                    <th>Stage 1 (Materials)</th>
+                    <th>Stage 2 (Processing)</th>
+                    <th>Expected Completion</th>
+                    <th>Actual Completion</th>
+                    <th>Status</th>
+                    <th>Delay</th>
+                    <th class="text-end">Actions</th>
+                </tr>
+            </thead>
+            <tbody>
+                @if (Model.Orders.Count == 0)
+                {
+                    <tr>
+                        <td colspan="8" class="text-center text-muted py-4">No orders yet.</td>
+                    </tr>
+                }
+                @foreach (var o in Model.Orders)
+                {
+                    <tr>
+                        <td class="fw-semibold">#@o.Id</td>
+                        <td>@o.Stage1HandoverDate.ToString("yyyy-MM-dd")</td>
+                        <td>@o.Stage2HandoverDate.ToString("yyyy-MM-dd")</td>
+                        <td>@o.ExpectedCompletionDate.ToString("yyyy-MM-dd")</td>
+                        <td>@(o.ActualCompletionDate?.ToString("yyyy-MM-dd") ?? "—")</td>
+                        <td>
+                            @if (o.Status == OrderStatus.Completed)
+                            {
+                                <span class="badge text-bg-success">Completed</span>
+                            }
+                            else
+                            {
+                                <span class="badge text-bg-primary">In Progress</span>
+                            }
+                        </td>
+                        <td>
+                            @if (o.DelayDays is int d)
+                            {
+                                if (d > 0)
+                                {
+                                    <span class="badge text-bg-danger">Delayed @d d</span>
+                                }
+                                else if (d == 0)
+                                {
+                                    <span class="badge text-bg-secondary">On Time</span>
+                                }
+                                else
+                                {
+                                    <span class="badge text-bg-success">Early @Math.Abs(d) d</span>
+                                }
+                            }
+                            else
+                            {
+                                <span class="text-muted small">—</span>
+                            }
+                        </td>
+                        <td class="text-end">
+                            <div class="d-inline-flex gap-1 align-items-center">
+                                @if (o.Status == OrderStatus.InProgress)
+                                {
+                                    <form asp-action="Complete" method="post" class="d-inline-flex gap-1">
+                                        <input type="hidden" name="id" value="@o.Id" />
+                                        <input type="date" name="actualCompletionDate" value="@todayStr" class="form-control form-control-sm" style="width: 135px;" required />
+                                        <button type="submit" class="btn btn-outline-success btn-sm">Complete</button>
+                                    </form>
+                                }
+                                <form asp-action="Delete" method="post" class="d-inline">
+                                    <input type="hidden" name="id" value="@o.Id" />
+                                    <button type="submit" class="btn btn-outline-danger btn-sm">Delete</button>
+                                </form>
+                            </div>
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>
+</div>
+
+@section Scripts {
+    <script>
+        (function () {
+            const statusSelect = document.getElementById('orderStatusSelect');
+            const actualInput = document.getElementById('actualDateInput');
+            function syncActualInput() {
+                const isCompleted = statusSelect.value === '@((int)OrderStatus.Completed)';
+                actualInput.disabled = !isCompleted;
+                actualInput.required = isCompleted;
+                if (!isCompleted) {
+                    actualInput.value = '';
+                }
+            }
+            statusSelect.addEventListener('change', syncActualInput);
+            syncActualInput();
+        })();
+    </script>
+}
