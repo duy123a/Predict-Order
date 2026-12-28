@@ -65,44 +65,49 @@ public static class OrderSeeder
 
         if (!opt.Append)
         {
-            await db.Database.ExecuteSqlRawAsync("TRUNCATE TABLE orders RESTART IDENTITY;", ct);
+            await db.Database.ExecuteSqlRawAsync(
+                "TRUNCATE TABLE order_delay_histories, order_training_snapshots, orders RESTART IDENTITY CASCADE;",
+                ct);
         }
 
         var rng = new Random(opt.RandomSeed);
         var totalSpan = opt.To.DayNumber - opt.From.DayNumber;
-        var stage1Dates = new List<DateOnly>(opt.Count);
+        var orderStartDates = new List<DateOnly>(opt.Count);
 
         for (var i = 0; i < opt.Count; i++)
         {
             var baseOffset = (int)Math.Round(totalSpan * (double)i / Math.Max(1, opt.Count - 1));
             var jitter = rng.Next(-2, 3);
             var offset = Math.Clamp(baseOffset + jitter, 0, totalSpan);
-            stage1Dates.Add(opt.From.AddDays(offset));
+            orderStartDates.Add(opt.From.AddDays(offset));
         }
 
-        stage1Dates.Sort();
+        orderStartDates.Sort();
 
         var orders = new List<Order>(opt.Count);
         var completed = 0;
         var delayed = 0;
         var inProgress = 0;
 
-        foreach (var stage1 in stage1Dates)
+        foreach (var orderStart in orderStartDates)
         {
+            var startToStage1 = rng.NextDouble() < 0.25 ? rng.Next(5, 11) : rng.Next(1, 5);
+            var stage1 = orderStart.AddDays(startToStage1);
             var stage1To2 = rng.NextDouble() < 0.25 ? rng.Next(7, 14) : rng.Next(2, 7);
             var stage2 = stage1.AddDays(stage1To2);
             var stage2ToExpected = rng.Next(4, 11);
             var expected = stage2.AddDays(stage2ToExpected);
 
-            var delayProb = 0.15;
-            if (stage1To2 >= 7) delayProb += 0.35;
+            var delayProb = 0.12;
+            if (startToStage1 >= 5) delayProb += 0.25;
+            if (stage1To2 >= 7) delayProb += 0.30;
             if (stage2ToExpected <= 5) delayProb += 0.20;
-            if (stage1.Month is 11 or 12 or 1) delayProb += 0.15;
+            if (orderStart.Month is 11 or 12 or 1) delayProb += 0.15;
 
             int delta;
             if (rng.NextDouble() < delayProb)
             {
-                delta = stage1To2 >= 9 ? rng.Next(3, 11) : rng.Next(1, 8);
+                delta = (startToStage1 >= 7 || stage1To2 >= 9) ? rng.Next(3, 11) : rng.Next(1, 8);
             }
             else
             {
@@ -129,14 +134,69 @@ public static class OrderSeeder
                 if (actualCandidate > expected) delayed++;
             }
 
-            orders.Add(new Order
+            var order = new Order
             {
+                OrderStartDate = orderStart,
                 Stage1HandoverDate = stage1,
                 Stage2HandoverDate = stage2,
                 ExpectedCompletionDate = expected,
                 ActualCompletionDate = actual,
                 Status = status
-            });
+            };
+
+            if (status == OrderStatus.Completed && actual.HasValue && actual.Value > expected)
+            {
+                var delayDays = actual.Value.DayNumber - expected.DayNumber;
+                var candidates = new List<string>();
+                if (startToStage1 >= 5)
+                {
+                    candidates.Add("Raw material supplier delay");
+                    if (startToStage1 >= 8) candidates.Add("Incoming material quality rework");
+                }
+                if (stage1To2 >= 7)
+                {
+                    candidates.Add("CNC processing bottleneck");
+                    if (stage1To2 >= 10) candidates.Add("Production line capacity shortage");
+                }
+                if (stage2ToExpected <= 5)
+                {
+                    candidates.Add("Compressed delivery schedule");
+                }
+                if (orderStart.Month is 11 or 12 or 1)
+                {
+                    candidates.Add(rng.NextDouble() < 0.5
+                        ? "Peak season freight congestion"
+                        : "Holiday staffing shortage");
+                }
+                if (candidates.Count == 0)
+                {
+                    candidates.Add(rng.NextDouble() < 0.5
+                        ? "Unscheduled equipment maintenance"
+                        : "Subcontractor handoff delay");
+                }
+
+                var takeCount = Math.Min(candidates.Count, rng.NextDouble() < 0.35 ? 2 : 1);
+                foreach (var reason in candidates.Take(takeCount))
+                {
+                    order.DelayHistories.Add(new OrderDelayHistory
+                    {
+                        Reason = reason,
+                        DelayDays = delayDays,
+                        CreatedAt = actual.Value.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc)
+                    });
+                }
+            }
+            else if (status == OrderStatus.InProgress && (startToStage1 >= 5 || stage1To2 >= 7) && rng.NextDouble() < 0.5)
+            {
+                order.DelayHistories.Add(new OrderDelayHistory
+                {
+                    Reason = "Supplier flagged raw material shortage risk",
+                    DelayDays = null,
+                    CreatedAt = stage1.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc)
+                });
+            }
+
+            orders.Add(order);
         }
 
         db.Orders.AddRange(orders);

@@ -1,3 +1,4 @@
+@using System.Text.Json
 @model OrderIndexViewModel
 @{
     ViewData["Title"] = "Order Simulator";
@@ -5,11 +6,43 @@
         ? Math.Round(100.0 * Model.DelayedCount / Model.CompletedCount, 1)
         : 0.0;
     var todayStr = DateOnly.FromDateTime(DateTime.Today).ToString("yyyy-MM-dd");
+    var historiesByOrder = Model.Orders.ToDictionary(
+        o => o.Id,
+        o => o.DelayHistories.Select(h => new
+        {
+            id = h.Id,
+            reason = h.Reason,
+            delayDays = h.DelayDays,
+            createdAt = h.CreatedAt.ToString("yyyy-MM-dd HH:mm")
+        }).ToList());
+    var historiesJson = JsonSerializer.Serialize(historiesByOrder);
 }
 
-<div class="d-flex justify-content-between align-items-center mb-3">
-    <h1 class="h3 mb-0">Order Simulator</h1>
-    <span class="text-muted small">Data for AI Order Delay Prediction</span>
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+    <div>
+        <h1 class="h3 mb-0">Order Simulator</h1>
+        <span class="text-muted small">Order Management &amp; AI Delay Prediction (ML.NET + LLM)</span>
+    </div>
+    <div class="d-flex flex-wrap align-items-center gap-2">
+        <span class="badge text-bg-dark">AI: @Model.ActiveAiProvider</span>
+        @if (Model.LatestTraining is { } t)
+        {
+            <span class="badge text-bg-info text-dark" title="Trained at @t.TrainedAt.ToString("yyyy-MM-dd HH:mm") UTC | F1 @t.F1Score">
+                @t.Algorithm: @t.TotalSamples orders • AUC @t.Auc • Acc @t.Accuracy%
+            </span>
+        }
+        else
+        {
+            <span class="badge text-bg-secondary">Not trained</span>
+        }
+        <div class="form-check form-switch mb-0">
+            <input class="form-check-input" type="checkbox" role="switch" id="useLlmToggle" @(Model.IsAiConfigured ? "checked" : null) />
+            <label class="form-check-label small" for="useLlmToggle">Use LLM</label>
+        </div>
+        <form asp-action="Train" method="post" class="d-inline">
+            <button type="submit" class="btn btn-warning btn-sm fw-semibold">Train Model</button>
+        </form>
+    </div>
 </div>
 
 @if (TempData["Success"] is string ok)
@@ -68,32 +101,37 @@
         <form asp-action="Create" method="post" novalidate>
             <div asp-validation-summary="ModelOnly" class="text-danger small mb-2"></div>
             <div class="row g-3 align-items-end">
-                <div class="col-md-4 col-lg-2">
+                <div class="col-md-4 col-lg-3">
+                    <label asp-for="NewOrder.OrderStartDate" class="form-label small mb-1"></label>
+                    <input asp-for="NewOrder.OrderStartDate" type="date" class="form-control form-control-sm" />
+                    <span asp-validation-for="NewOrder.OrderStartDate" class="text-danger small"></span>
+                </div>
+                <div class="col-md-4 col-lg-3">
                     <label asp-for="NewOrder.Stage1HandoverDate" class="form-label small mb-1"></label>
                     <input asp-for="NewOrder.Stage1HandoverDate" type="date" class="form-control form-control-sm" />
                     <span asp-validation-for="NewOrder.Stage1HandoverDate" class="text-danger small"></span>
                 </div>
-                <div class="col-md-4 col-lg-2">
+                <div class="col-md-4 col-lg-3">
                     <label asp-for="NewOrder.Stage2HandoverDate" class="form-label small mb-1"></label>
                     <input asp-for="NewOrder.Stage2HandoverDate" type="date" class="form-control form-control-sm" />
                     <span asp-validation-for="NewOrder.Stage2HandoverDate" class="text-danger small"></span>
                 </div>
-                <div class="col-md-4 col-lg-2">
+                <div class="col-md-4 col-lg-3">
                     <label asp-for="NewOrder.ExpectedCompletionDate" class="form-label small mb-1"></label>
                     <input asp-for="NewOrder.ExpectedCompletionDate" type="date" class="form-control form-control-sm" />
                     <span asp-validation-for="NewOrder.ExpectedCompletionDate" class="text-danger small"></span>
                 </div>
-                <div class="col-md-4 col-lg-2">
+                <div class="col-md-4 col-lg-3">
                     <label asp-for="NewOrder.Status" class="form-label small mb-1"></label>
                     <select asp-for="NewOrder.Status" asp-items="Html.GetEnumSelectList<OrderStatus>()" class="form-select form-select-sm" id="orderStatusSelect"></select>
                     <span asp-validation-for="NewOrder.Status" class="text-danger small"></span>
                 </div>
-                <div class="col-md-4 col-lg-2">
+                <div class="col-md-4 col-lg-3">
                     <label asp-for="NewOrder.ActualCompletionDate" class="form-label small mb-1"></label>
                     <input asp-for="NewOrder.ActualCompletionDate" type="date" class="form-control form-control-sm" id="actualDateInput" />
                     <span asp-validation-for="NewOrder.ActualCompletionDate" class="text-danger small"></span>
                 </div>
-                <div class="col-md-4 col-lg-2">
+                <div class="col-md-4 col-lg-3">
                     <button type="submit" class="btn btn-primary btn-sm w-100">Create Order</button>
                 </div>
             </div>
@@ -115,12 +153,14 @@
             <thead class="table-light">
                 <tr>
                     <th>#ID</th>
+                    <th>Start Date</th>
                     <th>Stage 1 (Materials)</th>
                     <th>Stage 2 (Processing)</th>
                     <th>Expected Completion</th>
                     <th>Actual Completion</th>
                     <th>Status</th>
                     <th>Delay</th>
+                    <th>Reasons</th>
                     <th class="text-end">Actions</th>
                 </tr>
             </thead>
@@ -128,13 +168,14 @@
                 @if (Model.Orders.Count == 0)
                 {
                     <tr>
-                        <td colspan="8" class="text-center text-muted py-4">No orders yet.</td>
+                        <td colspan="10" class="text-center text-muted py-4">No orders yet.</td>
                     </tr>
                 }
                 @foreach (var o in Model.Orders)
                 {
                     <tr>
                         <td class="fw-semibold">#@o.Id</td>
+                        <td>@o.OrderStartDate.ToString("yyyy-MM-dd")</td>
                         <td>@o.Stage1HandoverDate.ToString("yyyy-MM-dd")</td>
                         <td>@o.Stage2HandoverDate.ToString("yyyy-MM-dd")</td>
                         <td>@o.ExpectedCompletionDate.ToString("yyyy-MM-dd")</td>
@@ -170,13 +211,27 @@
                                 <span class="text-muted small">—</span>
                             }
                         </td>
+                        <td>
+                            @if (o.DelayHistories.Count > 0)
+                            {
+                                <span class="badge text-bg-warning text-dark" title="@string.Join("; ", o.DelayHistories.Select(h => h.Reason))">
+                                    @o.DelayHistories.Count reason@(o.DelayHistories.Count > 1 ? "s" : "")
+                                </span>
+                            }
+                            else
+                            {
+                                <span class="text-muted small">—</span>
+                            }
+                        </td>
                         <td class="text-end">
-                            <div class="d-inline-flex gap-1 align-items-center">
+                            <div class="d-inline-flex gap-1 align-items-center flex-nowrap">
+                                <button type="button" class="btn btn-outline-primary btn-sm btn-analyze" data-order-id="@o.Id">Analyze</button>
+                                <button type="button" class="btn btn-outline-secondary btn-sm btn-reason" data-order-id="@o.Id">Reason</button>
                                 @if (o.Status == OrderStatus.InProgress)
                                 {
                                     <form asp-action="Complete" method="post" class="d-inline-flex gap-1">
                                         <input type="hidden" name="id" value="@o.Id" />
-                                        <input type="date" name="actualCompletionDate" value="@todayStr" class="form-control form-control-sm" style="width: 135px;" required />
+                                        <input type="date" name="actualCompletionDate" value="@todayStr" class="form-control form-control-sm" style="width: 128px;" required />
                                         <button type="submit" class="btn btn-outline-success btn-sm">Complete</button>
                                     </form>
                                 }
@@ -190,6 +245,60 @@
                 }
             </tbody>
         </table>
+    </div>
+</div>
+
+<!-- Hidden antiforgery token form for AJAX Analyze & DeleteReason -->
+<form id="antiForgeryForm" class="d-none">
+    @Html.AntiForgeryToken()
+</form>
+
+<!-- Delay Reason Modal -->
+<div class="modal fade" id="reasonModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-lg">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title" id="reasonModalTitle">Delay Reasons</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body">
+                <form asp-action="AddReason" method="post" class="mb-3">
+                    <input type="hidden" name="orderId" id="reasonOrderId" />
+                    <label for="reasonTextInput" class="form-label small fw-semibold">Add Delay / Risk Reason</label>
+                    <div class="input-group input-group-sm">
+                        <input type="text" name="reason" id="reasonTextInput" class="form-control" maxlength="500" placeholder="e.g., Raw material supplier delay, CNC machine downtime..." required />
+                        <button type="submit" class="btn btn-primary">Save Reason</button>
+                    </div>
+                    <div class="form-text">Delay days = Actual Completion - Expected Completion (empty/null if not completed yet).</div>
+                </form>
+                <div class="table-responsive">
+                    <table class="table table-sm align-middle mb-0">
+                        <thead class="table-light">
+                            <tr>
+                                <th>Reason</th>
+                                <th>Delay Days</th>
+                                <th>Recorded (UTC)</th>
+                                <th class="text-end">Action</th>
+                            </tr>
+                        </thead>
+                        <tbody id="reasonHistoryBody"></tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- AI Analysis Modal -->
+<div class="modal fade" id="analyzeModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-lg modal-dialog-scrollable">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title" id="analyzeModalTitle">AI Delay Analysis</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body" id="analyzeModalBody"></div>
+        </div>
     </div>
 </div>
 
@@ -208,6 +317,185 @@
             }
             statusSelect.addEventListener('change', syncActualInput);
             syncActualInput();
+
+            const historiesByOrder = @Html.Raw(historiesJson);
+            const antiForgeryToken = document.querySelector('#antiForgeryForm input[name="__RequestVerificationToken"]').value;
+
+            const reasonModalEl = document.getElementById('reasonModal');
+            const reasonModal = new bootstrap.Modal(reasonModalEl);
+            const reasonModalTitle = document.getElementById('reasonModalTitle');
+            const reasonOrderIdInput = document.getElementById('reasonOrderId');
+            const reasonTextInput = document.getElementById('reasonTextInput');
+            const reasonHistoryBody = document.getElementById('reasonHistoryBody');
+
+            function el(tag, className, text) {
+                const node = document.createElement(tag);
+                if (className) node.className = className;
+                if (text !== undefined && text !== null) node.textContent = text;
+                return node;
+            }
+
+            document.querySelectorAll('.btn-reason').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    const orderId = btn.dataset.orderId;
+                    reasonModalTitle.textContent = `Delay Reasons — Order #${orderId}`;
+                    reasonOrderIdInput.value = orderId;
+                    reasonTextInput.value = '';
+                    reasonHistoryBody.replaceChildren();
+
+                    const rows = historiesByOrder[orderId] || [];
+                    if (rows.length === 0) {
+                        const tr = document.createElement('tr');
+                        const td = el('td', 'text-center text-muted py-3', 'No reasons recorded yet.');
+                        td.colSpan = 4;
+                        tr.appendChild(td);
+                        reasonHistoryBody.appendChild(tr);
+                    } else {
+                        rows.forEach(h => {
+                            const tr = document.createElement('tr');
+                            tr.appendChild(el('td', '', h.reason));
+                            const delayText = h.delayDays === null ? 'Pending (null)' : `${h.delayDays} d`;
+                            tr.appendChild(el('td', h.delayDays > 0 ? 'text-danger fw-semibold' : 'text-muted', delayText));
+                            tr.appendChild(el('td', 'small text-muted', h.createdAt));
+
+                            const actionTd = el('td', 'text-end');
+                            const form = document.createElement('form');
+                            form.method = 'post';
+                            form.action = '@Url.Action("DeleteReason", "Orders")';
+                            form.className = 'd-inline';
+                            const idInput = document.createElement('input');
+                            idInput.type = 'hidden';
+                            idInput.name = 'id';
+                            idInput.value = h.id;
+                            const tokInput = document.createElement('input');
+                            tokInput.type = 'hidden';
+                            tokInput.name = '__RequestVerificationToken';
+                            tokInput.value = antiForgeryToken;
+                            const delBtn = el('button', 'btn btn-outline-danger btn-sm', 'Delete');
+                            delBtn.type = 'submit';
+                            form.append(idInput, tokInput, delBtn);
+                            actionTd.appendChild(form);
+                            tr.appendChild(actionTd);
+
+                            reasonHistoryBody.appendChild(tr);
+                        });
+                    }
+                    reasonModal.show();
+                });
+            });
+
+            const analyzeModal = new bootstrap.Modal(document.getElementById('analyzeModal'));
+            const analyzeModalTitle = document.getElementById('analyzeModalTitle');
+            const analyzeModalBody = document.getElementById('analyzeModalBody');
+
+            document.querySelectorAll('.btn-analyze').forEach(btn => {
+                btn.addEventListener('click', async () => {
+                    const orderId = btn.dataset.orderId;
+                    const useAi = document.getElementById('useLlmToggle').checked;
+                    analyzeModalTitle.textContent = `AI Delay Analysis — Order #${orderId}`;
+                    analyzeModalBody.replaceChildren(el('div', 'text-center py-4 text-muted', useAi ? 'Analyzing with ML.NET + LLM...' : 'Predicting with ML.NET...'));
+                    analyzeModal.show();
+
+                    try {
+                        const res = await fetch(`@Url.Action("Analyze", "Orders")/${orderId}?useAi=${useAi}`, {
+                            method: 'POST',
+                            headers: {
+                                'RequestVerificationToken': antiForgeryToken
+                            }
+                        });
+                        const data = await res.json();
+                        if (!res.ok) {
+                            analyzeModalBody.replaceChildren(el('div', 'alert alert-danger mb-0', data.error || 'Analysis failed.'));
+                            return;
+                        }
+
+                        const p = data.prediction;
+                        const riskBadgeClass = p.risk === 'HIGH' ? 'text-bg-danger' : p.risk === 'MEDIUM' ? 'text-bg-warning text-dark' : 'text-bg-success';
+                        const barClass = p.risk === 'HIGH' ? 'bg-danger' : p.risk === 'MEDIUM' ? 'bg-warning' : 'bg-success';
+
+                        const frag = document.createDocumentFragment();
+
+                        const meta = el('div', 'd-flex flex-wrap justify-content-between align-items-center gap-2 mb-3');
+                        const badges = el('div', 'd-flex align-items-center gap-2');
+                        badges.appendChild(el('span', `badge fs-6 ${riskBadgeClass}`, `${p.risk} RISK`));
+                        badges.appendChild(el('span', 'fw-semibold fs-5', `${p.delayProbability}%`));
+                        meta.appendChild(badges);
+                        meta.appendChild(el('span', 'small text-muted', `Provider: ${data.provider} (${data.model}) • Trained on ${data.totalTrainedSamples} orders`));
+                        frag.appendChild(meta);
+
+                        const progress = el('div', 'progress mb-3');
+                        progress.style.height = '10px';
+                        const bar = el('div', `progress-bar ${barClass}`);
+                        bar.style.width = `${p.delayProbability}%`;
+                        progress.appendChild(bar);
+                        frag.appendChild(progress);
+
+                        const cols = el('div', 'row g-3 mb-3');
+                        const rCol = el('div', 'col-md-6');
+                        rCol.appendChild(el('h6', 'fw-semibold mb-2', 'Reasons'));
+                        const rList = el('ul', 'list-group list-group-flush small border rounded');
+                        (p.reasons || []).forEach(item => rList.appendChild(el('li', 'list-group-item py-1', item)));
+                        rCol.appendChild(rList);
+
+                        const recCol = el('div', 'col-md-6');
+                        recCol.appendChild(el('h6', 'fw-semibold mb-2', 'Recommendations'));
+                        const recList = el('ul', 'list-group list-group-flush small border rounded');
+                        (p.recommendations || []).forEach(item => recList.appendChild(el('li', 'list-group-item py-1', item)));
+                        recCol.appendChild(recList);
+
+                        cols.append(rCol, recCol);
+
+                        if (data.mlPrediction) {
+                            const ml = data.mlPrediction;
+                            const mlBox = el('div', 'border rounded p-2 mb-3 bg-light small');
+                            const mlHeader = el('div', 'd-flex flex-wrap justify-content-between align-items-center gap-2 mb-2');
+                            mlHeader.appendChild(el('span', 'fw-semibold', `${ml.algorithm} Quantitative Score: ${ml.delayProbability}% (${ml.risk})`));
+                            mlHeader.appendChild(el('span', 'text-muted', `CV: Acc ${ml.accuracy}% • AUC ${ml.auc} • F1 ${ml.f1Score}`));
+                            mlBox.appendChild(mlHeader);
+
+                            const chips = el('div', 'd-flex flex-wrap gap-1');
+                            (ml.featureImpacts || []).forEach(fi => {
+                                const sign = fi.probabilityDeltaPct > 0 ? '+' : '';
+                                const chipCls = fi.probabilityDeltaPct > 1 ? 'text-bg-danger' : fi.probabilityDeltaPct < -1 ? 'text-bg-success' : 'text-bg-secondary';
+                                chips.appendChild(el('span', `badge ${chipCls}`, `${fi.feature}: ${fi.value} (avg ${fi.datasetMean}) ${sign}${fi.probabilityDeltaPct}%`));
+                            });
+                            mlBox.appendChild(chips);
+                            frag.appendChild(mlBox);
+                        }
+
+                        frag.appendChild(cols);
+
+                        frag.appendChild(el('h6', 'fw-semibold mb-2', `Similar Historical Orders (${(data.similarOrders || []).length})`));
+                        const tblWrap = el('div', 'table-responsive');
+                        const tbl = el('table', 'table table-sm table-bordered small mb-0');
+                        const thead = document.createElement('thead');
+                        thead.className = 'table-light';
+                        const htr = document.createElement('tr');
+                        ['#ID', 'Similarity', 'Start→S1', 'S1→S2', 'S2→Exp', 'Month', 'Outcome', 'Recorded Reasons'].forEach(h => htr.appendChild(el('th', '', h)));
+                        thead.appendChild(htr);
+                        const tbody = document.createElement('tbody');
+                        (data.similarOrders || []).forEach(s => {
+                            const tr = document.createElement('tr');
+                            tr.appendChild(el('td', 'fw-semibold', `#${s.orderId}`));
+                            tr.appendChild(el('td', '', `${s.similarityPercent}%`));
+                            tr.appendChild(el('td', '', `${s.startToStage1Days}d`));
+                            tr.appendChild(el('td', '', `${s.stage1ToStage2Days}d`));
+                            tr.appendChild(el('td', '', `${s.stage2ToExpectedDays}d`));
+                            tr.appendChild(el('td', '', `M${s.orderStartMonth}`));
+                            tr.appendChild(el('td', s.isDelayed ? 'text-danger fw-semibold' : 'text-success', s.isDelayed ? `Delayed ${s.delayDays}d` : `On time (${s.delayDays}d)`));
+                            tr.appendChild(el('td', 'text-muted', s.reasonsText || '—'));
+                            tbody.appendChild(tr);
+                        });
+                        tbl.append(thead, tbody);
+                        tblWrap.appendChild(tbl);
+                        frag.appendChild(tblWrap);
+
+                        analyzeModalBody.replaceChildren(frag);
+                    } catch (err) {
+                        analyzeModalBody.replaceChildren(el('div', 'alert alert-danger mb-0', `Request error: ${err.message}`));
+                    }
+                });
+            });
         })();
     </script>
 }

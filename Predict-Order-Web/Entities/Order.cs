@@ -14,13 +14,16 @@ public enum OrderStatus
 }
 
 [Table("orders")]
-[Index(nameof(Stage1HandoverDate))]
+[Index(nameof(OrderStartDate))]
 [Index(nameof(Status))]
 public class Order
 {
     [Key]
     [Column("id")]
     public int Id { get; set; }
+
+    [Column("order_start_date")]
+    public DateOnly OrderStartDate { get; set; }
 
     [Column("stage1_handover_date")]
     public DateOnly Stage1HandoverDate { get; set; }
@@ -36,4 +39,6 @@ public class Order
 
     [Column("status")]
     public OrderStatus Status { get; set; } = OrderStatus.InProgress;
+
+    public List<OrderDelayHistory> DelayHistories { get; set; } = [];
 }

@@ -1,11 +1,18 @@
 using Microsoft.EntityFrameworkCore;
 using Predict_Order_Web.Data;
+using Predict_Order_Web.Services;
+using Predict_Order_Web.Services.Ai;
 
 var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddControllersWithViews();
 builder.Services.AddDbContext<AppDbContext>(opt =>
     opt.UseNpgsql(builder.Configuration.GetConnectionString("DefaultConnection")));
+
+builder.Services.Configure<AiOptions>(builder.Configuration.GetSection(AiOptions.SectionName));
+builder.Services.AddHttpClient<IAiCompletionClient, OpenAiCompatibleAiClient>();
+builder.Services.AddScoped<OrderTrainingService>();
+builder.Services.AddScoped<OrderDelayPredictionService>();
 
 var app = builder.Build();
 
